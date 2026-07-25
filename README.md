@@ -25,6 +25,7 @@ bedrock-mantle chat --model openai.gpt-oss-120b
 ```
 
 Example session:
+
 ```
 Starting chat session
   Model: openai.gpt-oss-120b
@@ -63,6 +64,7 @@ bedrock-mantle chat --model openai.gpt-oss-120b --background
 ```
 
 When enabled, requests are queued and processed asynchronously. The CLI polls for completion, which is useful for:
+
 - Complex reasoning tasks that may take minutes
 - Avoiding connection timeouts
 - Building reliable async workflows
@@ -76,20 +78,21 @@ bedrock-mantle chat --model openai.gpt-oss-120b --completions
 ```
 
 Choose this when you need:
+
 - Full control over conversation context
 - Zero Data Retention (ZDR) compliance
 - Maximum compatibility with existing OpenAI code
 
 ### Feature Comparison
 
-| Feature | Responses API | Chat Completions API |
-|---------|---------------|---------------------|
-| Model Support | OpenAI OSS GPT models only | All Bedrock models |
-| State Management | Server-side (stateful) | Client-side (stateless) |
-| Background Processing | ✓ Supported | ✗ Not available |
-| ZDR Compatible | ✗ Stores data ~30 days | ✓ No data stored |
-| Conversation Context | Automatic via ID | Manual history |
-| Cancel Request | ✓ Supported | ✗ Not available |
+| Feature               | Responses API              | Chat Completions API    |
+| --------------------- | -------------------------- | ----------------------- |
+| Model Support         | OpenAI OSS GPT models only | All Bedrock models      |
+| State Management      | Server-side (stateful)     | Client-side (stateless) |
+| Background Processing | ✓ Supported                | ✗ Not available         |
+| ZDR Compatible        | ✗ Stores data ~30 days     | ✓ No data stored        |
+| Conversation Context  | Automatic via ID           | Manual history          |
+| Cancel Request        | ✓ Supported                | ✗ Not available         |
 
 ## Installation
 
@@ -104,14 +107,67 @@ uv sync
 pip install -e .
 ```
 
+### Shell Completion
+
+Enable tab completion for commands and options. Install it permanently for new shells:
+
+```bash
+bedrock-mantle completion bash --install   # or: zsh, fish
+```
+
+Then open a new shell (or `source` your profile). To enable it for the current
+shell without installing, evaluate the script directly:
+
+```bash
+eval "$(bedrock-mantle completion bash)"
+```
+
 ## Configuration
 
-Set these two required environment variables:
+The endpoint URL is always required:
 
 ```bash
 export OPENAI_BASE_URL=https://bedrock-mantle.us-east-1.api.aws/v1
+```
+
+For authentication, you have two options.
+
+### Option 1: Bedrock API key
+
+```bash
 export OPENAI_API_KEY=your-amazon-bedrock-api-key
 ```
+
+Get your API key from the [Amazon Bedrock console](https://docs.aws.amazon.com/bedrock/latest/userguide/api-keys.html).
+
+### Option 2: AWS profile / credentials
+
+Authenticate with standard AWS credentials (no API key needed). The CLI mints a
+short-term Bedrock token (valid ~12h) from your credentials on the fly:
+
+```bash
+# Use a named profile explicitly:
+bedrock-mantle list-models --profile my-profile
+
+# Or rely on the default credential chain (AWS_PROFILE, SSO, env vars, etc.):
+export AWS_PROFILE=my-profile
+bedrock-mantle list-models
+```
+
+When using AWS credentials, `OPENAI_BASE_URL` is optional — the endpoint is built
+automatically from the region (`AWS_REGION`/`AWS_DEFAULT_REGION` or the profile's
+configured region).
+
+Authentication resolves in this order:
+
+1. `--profile <name>` — mint a token from that AWS profile
+2. `OPENAI_API_KEY` — a static Bedrock API key
+3. Default AWS credential chain (honors `AWS_PROFILE`, SSO, env vars, etc.)
+
+The region is taken from `AWS_REGION` / `AWS_DEFAULT_REGION`, or inferred from
+the `OPENAI_BASE_URL` endpoint.
+
+### Using a `.env` file
 
 Or create a `.env` file (the CLI loads it automatically):
 
@@ -119,8 +175,6 @@ Or create a `.env` file (the CLI loads it automatically):
 cp .env.example .env
 # Edit .env with your values
 ```
-
-Get your API key from the [Amazon Bedrock console](https://docs.aws.amazon.com/bedrock/latest/userguide/api-keys.html).
 
 ## Commands
 
@@ -177,6 +231,9 @@ uv sync
 
 # Run tests (requires credentials in .env or as env vars)
 uv run pytest tests/ -v
+
+# Run only the unit tests (no credentials needed)
+uv run pytest tests/ -v -m unit
 
 # Lint and format
 uv run ruff check . --fix

@@ -19,7 +19,7 @@ import pytest
 # =============================================================================
 
 
-@pytest.mark.integration
+@pytest.mark.unit
 class TestInfoCommand:
     """Tests for the 'info' command."""
 
@@ -375,7 +375,7 @@ class TestChatConversationFlow:
 # =============================================================================
 
 
-@pytest.mark.integration
+@pytest.mark.unit
 class TestHelpCommands:
     """Tests for help output."""
 
