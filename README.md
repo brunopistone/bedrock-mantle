@@ -87,12 +87,16 @@ Choose this when you need:
 
 | Feature               | Responses API              | Chat Completions API    |
 | --------------------- | -------------------------- | ----------------------- |
-| Model Support         | OpenAI OSS GPT models only | All Bedrock models      |
+| Model Support         | GPT-5.x, Grok, Gemma 4     | gpt-oss, GLM, Qwen, DeepSeek, Kimi, Mistral, Nemotron, MiniMax, Gemma 3 |
 | State Management      | Server-side (stateful)     | Client-side (stateless) |
 | Background Processing | ✓ Supported                | ✗ Not available         |
 | ZDR Compatible        | ✗ Stores data ~30 days     | ✓ No data stored        |
 | Conversation Context  | Automatic via ID           | Manual history          |
 | Cancel Request        | ✓ Supported                | ✗ Not available         |
+
+Model support is **disjoint**, not a subset: each model is served on exactly one
+route and the wrong route returns HTTP 400. Claude is on a third route
+(`/anthropic/v1/messages`) that this CLI does not implement.
 
 ## Installation
 
@@ -182,25 +186,35 @@ cp .env.example .env
 
 ```bash
 bedrock-mantle list-models
+
+# Only the models served on one route
+bedrock-mantle list-models --route chat_completions
+bedrock-mantle list-models --route responses
+bedrock-mantle list-models --route anthropic
 ```
+
+Each model is reported with the route that serves it.
 
 ### Chat Options
 
-```bash
-# Responses API with streaming (default)
-bedrock-mantle chat --model openai.gpt-oss-120b
+The API must match the model's route, or the request fails with HTTP 400. The CLI
+checks this up front and tells you which flag to change.
 
-# Chat Completions API
+```bash
+# Responses API with streaming (default) - for a responses-route model
+bedrock-mantle chat --model openai.gpt-5.6-terra
+
+# Chat Completions API - required for gpt-oss, GLM, Qwen, DeepSeek, ...
 bedrock-mantle chat --model openai.gpt-oss-120b --completions
 
-# Background processing
-bedrock-mantle chat --model openai.gpt-oss-120b --background
+# Background processing (Responses API only)
+bedrock-mantle chat --model openai.gpt-5.6-terra --background
 
 # Disable streaming
-bedrock-mantle chat --model openai.gpt-oss-120b --no-stream
+bedrock-mantle chat --model openai.gpt-oss-120b --completions --no-stream
 
 # Custom system prompt
-bedrock-mantle chat --model openai.gpt-oss-120b --system "You are a pirate"
+bedrock-mantle chat --model openai.gpt-oss-120b --completions --system "You are a pirate"
 ```
 
 ### In-Chat Commands
@@ -217,9 +231,28 @@ bedrock-mantle info
 
 ## Available Models
 
-The **Chat Completions API** supports all Bedrock models.
+A model is served on **exactly one** route. Sending it to another returns HTTP 400
+(`model 'x' isn't supported on this route`), so check the route before choosing an
+API. `list-models` reports it per model.
 
-The **Responses API** currently supports OpenAI OSS GPT models.
+| Route                   | Count\* | Families                                                              |
+| ----------------------- | ------: | --------------------------------------------------------------------- |
+| `/v1/chat/completions`  |      38 | gpt-oss, GLM, Qwen, DeepSeek, Kimi, Mistral, Nemotron, MiniMax, Gemma 3 |
+| `/openai/v1/responses`  |      11 | GPT-5.x, xAI Grok, Gemma 4                                             |
+| `/anthropic/v1/messages`|       6 | Claude — not implemented by this CLI                                   |
+
+\* us-east-1, and it will drift as models are added.
+
+The split does not follow provider. Two vendors are split internally, by
+generation or by licence:
+
+```
+google.gemma-3-*  chat_completions      google.gemma-4-*  responses
+openai.gpt-oss-*  chat_completions      openai.gpt-5.*    responses
+```
+
+For Claude, use the Converse API on `bedrock-runtime` (see the `bedrock` CLI) or
+call `/anthropic/v1/messages` directly.
 
 Use `list-models` to see all available models in your region.
 

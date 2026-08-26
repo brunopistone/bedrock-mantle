@@ -8,9 +8,11 @@ API format, including the Responses API and Chat Completions API.
 Key differences between APIs:
 - Responses API: Stateful, supports background processing, maintains conversation context
 - Chat Completions API: Stateless, simpler but requires manual context management
+- Anthropic Messages API: the only route that serves Claude
 
-The Chat Completions API supports all Bedrock models; the Responses API currently
-supports OpenAI OSS GPT models.
+Each model is served on EXACTLY ONE of these routes, and the routes are not
+interchangeable - sending a model to the wrong one returns HTTP 400 rather than
+degrading. See ROUTES / route_for_model() below for the verified mapping.
 """
 
 import os
@@ -32,6 +34,66 @@ EXIT_COMMANDS = frozenset({"/quit", "/q", "/exit", "/e"})
 # Background polling (Responses API, non-streaming)
 BACKGROUND_POLL_INTERVAL = 1
 BACKGROUND_TIMEOUT_SECONDS = 300
+
+# Which route serves which model.
+#
+# Mantle partitions its catalogue across three routes, and a model is served on
+# exactly one of them. The wrong route is a hard HTTP 400 ("model `x` isn't
+# supported on this route", or "The model 'x' does not support the '<path>' API"),
+# so this cannot be papered over at call time.
+#
+# The split does NOT follow provider, and family alone is not enough - Google is
+# split down the middle by generation, and OpenAI by whether the model is
+# open-weights:
+#
+#   google.gemma-3-*   chat        google.gemma-4-*   responses
+#   openai.gpt-oss-*   chat        openai.gpt-5.*     responses
+#
+# Verified empirically against bedrock-mantle.us-east-1.api.aws by probing every
+# model in GET /v1/models on all three routes. Prefix rules, longest match first.
+ROUTE_CHAT = "chat_completions"
+ROUTE_RESPONSES = "responses"
+ROUTE_ANTHROPIC = "anthropic"
+
+ROUTES: tuple[tuple[str, str], ...] = (
+    # Claude: Anthropic Messages only.
+    ("anthropic.", ROUTE_ANTHROPIC),
+    # Open-weights GPT stays on chat; the hosted GPT-5.x family moved to responses.
+    ("openai.gpt-oss", ROUTE_CHAT),
+    ("openai.gpt-", ROUTE_RESPONSES),
+    # Gemma 4 moved to responses; Gemma 3 did not.
+    ("google.gemma-3", ROUTE_CHAT),
+    ("google.gemma-4", ROUTE_RESPONSES),
+    ("xai.", ROUTE_RESPONSES),
+    ("deepseek.", ROUTE_CHAT),
+    ("minimax.", ROUTE_CHAT),
+    ("mistral.", ROUTE_CHAT),
+    ("moonshotai.", ROUTE_CHAT),
+    ("nvidia.", ROUTE_CHAT),
+    ("qwen.", ROUTE_CHAT),
+    ("writer.", ROUTE_CHAT),
+    ("zai.", ROUTE_CHAT),
+)
+
+
+def route_for_model(model_id: str) -> str | None:
+    """Return the route that serves ``model_id``, or None if unknown.
+
+    Longest prefix wins, so ``openai.gpt-oss-120b`` matches the ``openai.gpt-oss``
+    rule rather than the broader ``openai.gpt-`` one.
+
+    None means "not in the table" - a model added after this mapping was recorded.
+    Callers should treat that as "try the default route and trust the 400", never as
+    "unsupported".
+    """
+    if not model_id:
+        return None
+    lowered = model_id.lower()
+    matches = [(prefix, route) for prefix, route in ROUTES if lowered.startswith(prefix)]
+    if not matches:
+        return None
+    return max(matches, key=lambda pair: len(pair[0]))[1]
+
 
 
 def process_streaming_events(stream_response: Iterator[Any]) -> tuple[str, str | None]:
@@ -236,9 +298,11 @@ def cli():
     - Responses API: Stateful conversations with background processing support
     - Chat Completions API: Stateless chat completions
 
-    The Chat Completions API supports all Bedrock models; the Responses API currently
-    supports OpenAI OSS GPT models and adds stateful conversation management and
-    async background processing.
+    Each model is served on exactly ONE route, and they are not interchangeable -
+    the wrong route returns HTTP 400. Claude is on the Anthropic Messages API, the
+    hosted GPT-5.x family and xAI Grok and Gemma 4 are on the Responses API, and
+    everything else (including the open-weights gpt-oss models) is on Chat
+    Completions. 'list-models' reports the route per model.
 
     Configuration is done via environment variables (or .env file):
     - OPENAI_BASE_URL: Mantle endpoint URL (optional if a region can be determined)
@@ -262,12 +326,23 @@ def cli():
     default=None,
     help="AWS named profile to authenticate with (mints a short-term Bedrock token).",
 )
-def list_models(profile: str | None):
+@click.option(
+    "--route",
+    type=click.Choice([ROUTE_CHAT, ROUTE_RESPONSES, ROUTE_ANTHROPIC]),
+    default=None,
+    help="Only show models served on this API route.",
+)
+def list_models(profile: str | None, route: str | None):
     """
     List available models for Bedrock Mantle.
 
-    All models listed here are available for the Chat Completions API.
-    The Responses API currently supports the OpenAI OSS GPT models.
+    Reports the API route that serves each model. A model is served on exactly one
+    route: sending it to another returns HTTP 400, so check this before choosing
+    --completions (Chat Completions) over the default Responses API.
+
+    Note this list differs from the control plane's (`bedrock list-models`), both in
+    size and in ID format - Mantle uses short IDs (openai.gpt-oss-120b) where the
+    control plane is versioned (openai.gpt-oss-120b-1:0).
     """
     try:
         client = create_client(profile)
@@ -280,16 +355,39 @@ def list_models(profile: str | None):
     try:
         models = client.models.list()
 
+        shown = 0
+        unknown: list[str] = []
+        by_route: dict[str, int] = {}
+
         click.echo("Available Models:")
         click.echo("-" * 60)
 
-        for model in models.data:
+        for model in sorted(models.data, key=lambda m: m.id):
+            model_route = route_for_model(model.id)
+            if route and model_route != route:
+                continue
+            shown += 1
+            by_route[model_route or "unknown"] = by_route.get(model_route or "unknown", 0) + 1
+            if model_route is None:
+                unknown.append(model.id)
+
             click.echo(f"  ID: {model.id}")
+            click.echo(f"      Route: {model_route or 'unknown (not in the route table)'}")
             if hasattr(model, "created"):
                 click.echo(f"      Created: {model.created}")
             if hasattr(model, "owned_by"):
                 click.echo(f"      Owner: {model.owned_by}")
             click.echo()
+
+        summary = ", ".join(f"{name}={count}" for name, count in sorted(by_route.items()))
+        click.echo(f"{shown} model(s): {summary}")
+        if unknown:
+            # Not an error: Mantle adds models faster than the table is refreshed.
+            click.echo()
+            click.echo(
+                "Models absent from the route table (try the default route; a 400 "
+                f"will name the right one): {', '.join(unknown)}"
+            )
 
     except click.ClickException:
         raise
@@ -373,6 +471,30 @@ def chat(
             "Note: Background mode with streaming - events will stream as processing completes."
         )
         click.echo()
+
+    # Catch a route mismatch here rather than letting Mantle answer HTTP 400 after
+    # the session has already started. Unknown models are left alone: the table can
+    # lag the catalogue, and the API's own error names the right route.
+    expected = route_for_model(model)
+    requested = ROUTE_CHAT if completions else ROUTE_RESPONSES
+    if expected is not None and expected != requested:
+        if expected == ROUTE_ANTHROPIC:
+            raise click.ClickException(
+                f"{model} is served on the Anthropic Messages API "
+                "(/anthropic/v1/messages), which this CLI does not implement - both "
+                "--completions and the default Responses API will return HTTP 400.\n"
+                "Use a model on another route ('list-models --route responses'), or "
+                "call Converse on bedrock-runtime instead."
+            )
+        if expected == ROUTE_CHAT:
+            raise click.ClickException(
+                f"{model} is served on the Chat Completions API, not the Responses "
+                "API.\nAdd --completions."
+            )
+        raise click.ClickException(
+            f"{model} is served on the Responses API, not Chat Completions.\n"
+            "Remove --completions."
+        )
 
     api_mode = "Chat Completions" if completions else "Responses"
     click.echo("Starting chat session")
@@ -665,13 +787,24 @@ API COMPARISON
 
 MODEL AVAILABILITY
 ------------------
-The Chat Completions API supports all Bedrock models.
-The Responses API currently supports OpenAI OSS GPT models.
-Use 'list-models' to see available models.
+A model is served on EXACTLY ONE route. The wrong route is HTTP 400, not a
+fallback. Run 'list-models' to see the route per model, or
+'list-models --route <route>' to filter.
 
-Known models include:
-  - openai.gpt-oss-20b: Smaller model, optimized for lower latency
-  - openai.gpt-oss-120b: Larger model, optimized for production use
+  /v1/chat/completions     38 models  gpt-oss, GLM, Qwen, DeepSeek, Kimi,
+                                      Mistral, Nemotron, MiniMax, Gemma 3
+  /openai/v1/responses     11 models  GPT-5.x, xAI Grok, Gemma 4
+  /anthropic/v1/messages    6 models  Claude (not implemented by this CLI)
+
+The split does not follow provider, and family alone is not enough - two vendors
+are split internally by generation or licence:
+
+  google.gemma-3-*  chat        google.gemma-4-*  responses
+  openai.gpt-oss-*  chat        openai.gpt-5.*    responses
+
+Counts are for us-east-1 and will drift as models are added; the route table in
+this CLI is a prefix map, so an unrecognised model is reported as 'unknown'
+rather than guessed at.
 
 BACKGROUND PROCESSING
 ---------------------
